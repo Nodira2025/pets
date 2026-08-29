@@ -238,14 +238,68 @@ app.post('/api/appointments', async (req, res) => {
   }
 });
 
-// 4. General system status
-app.get('/api/status', (req, res) => {
-  res.json({
-    success: true,
-    name: 'Pet Grooming Salon API (Supabase)',
-    status: 'online',
-    timestamp: new Date().toISOString()
-  });
+const { META_VERIFY_TOKEN, handleMetaBotConversation } = require('./whatsapp-service/meta-cloud-api');
+
+// 5. Meta WhatsApp Cloud API Webhook Verification (GET)
+app.get('/webhook/whatsapp', (req, res) => {
+  const mode = req.query['hub.mode'];
+  const token = req.query['hub.verify_token'];
+  const challenge = req.query['hub.challenge'];
+
+  if (mode && token) {
+    if (mode === 'subscribe' && token === META_VERIFY_TOKEN) {
+      console.log('✅ Webhook de WhatsApp Meta verificado con éxito!');
+      return res.status(200).send(challenge);
+    } else {
+      console.warn('❌ Token de verificación de webhook incorrecto.');
+      return res.sendStatus(403);
+    }
+  }
+  res.sendStatus(400);
+});
+
+// 6. Meta WhatsApp Cloud API Message Receiver (POST)
+app.post('/webhook/whatsapp', async (req, res) => {
+  try {
+    const body = req.body;
+
+    if (body.object) {
+      const entry = body.entry?.[0];
+      const changes = entry?.changes?.[0];
+      const value = changes?.value;
+      const message = value?.messages?.[0];
+      const contact = value?.contacts?.[0];
+
+      if (message) {
+        const phone = message.from;
+        const pushName = contact?.profile?.name || 'Cliente';
+
+        let text = '';
+        if (message.type === 'text') {
+          text = message.text.body;
+        } else if (message.type === 'interactive') {
+          text = message.interactive?.button_reply?.title || message.interactive?.list_reply?.title || '';
+        } else if (message.type === 'button') {
+          text = message.button?.text || '';
+        }
+
+        if (text) {
+          // Process message asynchronously
+          handleMetaBotConversation(phone, pushName, text).catch(err => {
+            console.error('Error in async Meta conversation handling:', err);
+          });
+        }
+      }
+
+      // Always return 200 to Meta immediately
+      return res.status(200).send('EVENT_RECEIVED');
+    }
+
+    res.sendStatus(404);
+  } catch (err) {
+    console.error('Error receiving Meta webhook:', err);
+    res.status(200).send('EVENT_RECEIVED');
+  }
 });
 
 function start() {
