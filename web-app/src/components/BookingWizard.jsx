@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { X, Calendar, Clock, User, Phone, CheckCircle2, MessageCircle, AlertCircle, Sparkles } from 'lucide-react';
+import { supabase } from '../lib/supabase';
 
 const TIME_SLOTS = [
   '09:00', '10:00', '11:00', '12:00',
@@ -22,7 +23,7 @@ export default function BookingWizard({ services, selectedService, onClose, onBo
   const [error, setError] = useState('');
   const [confirmedData, setConfirmedData] = useState(null);
 
-  const activeService = services.find(s => s.id === Number(serviceId)) || services[0];
+  const activeService = services.find(s => Number(s.id) === Number(serviceId)) || services[0];
 
   const handleSubmitBooking = async (e) => {
     e.preventDefault();
@@ -30,35 +31,123 @@ export default function BookingWizard({ services, selectedService, onClose, onBo
     setLoading(true);
 
     try {
-      const payload = {
-        phone: phone.replace(/[^0-9]/g, ''),
-        customer_name: customerName,
-        pet_name: petName,
-        pet_breed: petBreed,
-        pet_size: petSize,
-        service_id: Number(serviceId),
-        appointment_date: date,
-        start_time: time,
-        notes,
-        source: 'web_app'
-      };
-
-      const res = await fetch('/api/appointments', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'No se pudo agendar el turno.');
+      const cleanPhone = phone.replace(/[^0-9]/g, '');
+      if (!cleanPhone || !serviceId || !date || !time) {
+        throw new Error('Faltan campos obligatorios (teléfono, servicio, fecha u hora).');
       }
 
-      setConfirmedData(data.details);
+      // Calculate end time
+      const [startHour, startMin] = time.split(':').map(Number);
+      const startTotalMinutes = startHour * 60 + startMin;
+      const endTotalMinutes = startTotalMinutes + (activeService?.duration_minutes || 60);
+      const endHour = String(Math.floor(endTotalMinutes / 60)).padStart(2, '0');
+      const endMin = String(endTotalMinutes % 60).padStart(2, '0');
+      const endTime = `${endHour}:${endMin}`;
+
+      // Check conflicts in Supabase
+      const { data: existingAppts, error: conflictErr } = await supabase
+        .from('appointments')
+        .select('id, start_time, end_time')
+        .eq('appointment_date', date)
+        .neq('status', 'cancelled');
+
+      if (conflictErr) throw conflictErr;
+
+      const hasConflict = (existingAppts || []).some(appt => {
+        return !(endTime <= appt.start_time || time >= appt.end_time);
+      });
+
+      if (hasConflict) {
+        throw new Error('Ese horario ya se encuentra ocupado. Por favor seleccioná otro turno.');
+      }
+
+      // 1. Get or create Customer
+      let customerId = null;
+      const { data: existingCust } = await supabase
+        .from('customers')
+        .select('id')
+        .eq('phone', cleanPhone)
+        .maybeSingle();
+
+      if (existingCust) {
+        customerId = existingCust.id;
+        if (customerName) {
+          await supabase.from('customers').update({ full_name: customerName }).eq('id', customerId);
+        }
+      } else {
+        const { data: newCust, error: custErr } = await supabase
+          .from('customers')
+          .insert({ phone: cleanPhone, full_name: customerName || 'Cliente' })
+          .select('id')
+          .single();
+
+        if (custErr) throw custErr;
+        customerId = newCust.id;
+      }
+
+      // 2. Get or create Pet
+      let petId = null;
+      if (petName) {
+        const { data: existingPet } = await supabase
+          .from('pets')
+          .select('id')
+          .eq('customer_id', customerId)
+          .ilike('name', petName.trim())
+          .maybeSingle();
+
+        if (existingPet) {
+          petId = existingPet.id;
+        } else {
+          const { data: newPet, error: petErr } = await supabase
+            .from('pets')
+            .insert({
+              customer_id: customerId,
+              name: petName.trim(),
+              breed: petBreed || '',
+              size: petSize || 'medium'
+            })
+            .select('id')
+            .single();
+
+          if (petErr) throw petErr;
+          petId = newPet.id;
+        }
+      }
+
+      // 3. Create Appointment
+      const { data: newAppt, error: apptErr } = await supabase
+        .from('appointments')
+        .insert({
+          customer_id: customerId,
+          pet_id: petId,
+          service_id: Number(serviceId),
+          appointment_date: date,
+          start_time: time,
+          end_time: endTime,
+          status: 'confirmed',
+          source: 'web_app',
+          notes: notes || ''
+        })
+        .select('id')
+        .single();
+
+      if (apptErr) throw apptErr;
+
+      setConfirmedData({
+        customer_name: customerName,
+        pet_name: petName,
+        service: activeService?.name,
+        date,
+        start_time: time,
+        end_time: endTime,
+        price: activeService?.price
+      });
+
       setCurrentStep(4); // Success step
       if (onBookingSuccess) onBookingSuccess();
     } catch (err) {
-      setError(err.message);
+      console.error('Booking error:', err);
+      setError(err.message || 'No se pudo agendar el turno.');
     } finally {
       setLoading(false);
     }

@@ -5,6 +5,7 @@ import ServiceList from './components/ServiceList';
 import BookingWizard from './components/BookingWizard';
 import AgendaView from './components/AgendaView';
 import { MessageCircle, Heart, Phone, MapPin, Sparkles } from 'lucide-react';
+import { supabase } from './lib/supabase';
 
 const FALLBACK_SERVICES = [
   {
@@ -45,10 +46,14 @@ export default function App() {
 
   const fetchServices = async () => {
     try {
-      const res = await fetch('/api/services');
-      const data = await res.json();
-      if (data.success && data.services?.length > 0) {
-        setServices(data.services);
+      const { data, error } = await supabase
+        .from('services')
+        .select('*')
+        .eq('is_active', true)
+        .order('id', { ascending: true });
+
+      if (!error && data && data.length > 0) {
+        setServices(data);
       }
     } catch (err) {
       console.log('Using default services state:', err);

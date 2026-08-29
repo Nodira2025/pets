@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { X, Calendar, Clock, User, Phone, Sparkles, RefreshCw } from 'lucide-react';
+import { supabase } from '../lib/supabase';
 
 export default function AgendaView({ onClose }) {
   const [selectedDate, setSelectedDate] = useState(() => new Date().toISOString().split('T')[0]);
@@ -9,13 +10,42 @@ export default function AgendaView({ onClose }) {
   const fetchAppointments = async () => {
     setLoading(true);
     try {
-      const res = await fetch(`/api/appointments?date=${selectedDate}`);
-      const data = await res.json();
-      if (data.success) {
-        setAppointments(data.appointments || []);
-      }
+      const { data, error } = await supabase
+        .from('appointments')
+        .select(`
+          id,
+          appointment_date,
+          start_time,
+          end_time,
+          status,
+          source,
+          notes,
+          customers ( phone, full_name ),
+          pets ( name ),
+          services ( name )
+        `)
+        .eq('appointment_date', selectedDate)
+        .neq('status', 'cancelled')
+        .order('start_time', { ascending: true });
+
+      if (error) throw error;
+
+      const formatted = (data || []).map(appt => ({
+        id: appt.id,
+        start_time: appt.start_time,
+        end_time: appt.end_time,
+        status: appt.status,
+        source: appt.source,
+        notes: appt.notes,
+        service_name: appt.services?.name || 'Servicio',
+        customer_name: appt.customers?.full_name || 'Cliente',
+        phone: appt.customers?.phone || '',
+        pet_name: appt.pets?.name || 'Mascota'
+      }));
+
+      setAppointments(formatted);
     } catch (err) {
-      console.error('Error loading appointments:', err);
+      console.error('Error loading appointments from Supabase:', err);
     } finally {
       setLoading(false);
     }
@@ -33,7 +63,7 @@ export default function AgendaView({ onClose }) {
         <div className="px-6 py-4 bg-gradient-to-r from-pink-600 to-pink-500 text-white flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Calendar className="w-5 h-5" />
-            <h3 className="font-bold text-lg">Agenda de Turnos (SQLite)</h3>
+            <h3 className="font-bold text-lg">Agenda de Turnos (Supabase)</h3>
           </div>
           <button
             onClick={onClose}
