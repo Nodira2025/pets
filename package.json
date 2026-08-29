@@ -1,0 +1,25 @@
+{
+  "name": "pets-salon-system",
+  "version": "1.0.0",
+  "description": "Dog Grooming Salon booking system with n8n, WhatsApp QR Bot, SQLite and React Web App",
+  "main": "whatsapp-service/index.js",
+  "scripts": {
+    "init:db": "node db/init_db.js",
+    "start:whatsapp": "node whatsapp-service/index.js",
+    "start:server": "node server.js",
+    "start:n8n": "npx n8n start",
+    "start:app": "npm --prefix web-app run dev",
+    "build:app": "npm --prefix web-app run build"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^6.7.12",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "node-cache": "^5.1.2",
+    "pino": "^9.6.0",
+    "qrcode": "^1.5.4",
+    "qrcode-terminal": "^0.12.0",
+    "sql.js": "^1.12.0"
+  }
+}

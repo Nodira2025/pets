@@ -1,0 +1,155 @@
+{
+  "name": "Pets Grooming WhatsApp Booking Workflow",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "whatsapp",
+        "options": {}
+      },
+      "name": "WhatsApp Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [
+        250,
+        300
+      ],
+      "webhookId": "whatsapp-inbound"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract customer message details\nconst payload = $input.first().json.body;\nconst text = (payload.text || '').toLowerCase().trim();\nconst phone = payload.phone;\nconst pushName = payload.pushName || 'Cliente';\n\nlet intent = 'unknown';\nif (text.includes('hola') || text.includes('menu') || text.includes('turno') || text.includes('precio')) {\n  intent = 'greeting_or_menu';\n} else if (/^[1-4]$/.test(text)) {\n  intent = 'select_service';\n} else if (text.includes(':') && /\\d{4}-\\d{2}-\\d{2}/.test(text)) {\n  intent = 'book_appointment';\n}\n\nreturn {\n  json: {\n    phone,\n    pushName,\n    text,\n    intent,\n    raw: payload\n  }\n};"
+      },
+      "name": "Parse Inbound Intent",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "dataType": "string",
+        "value1": "={{ $json.intent }}",
+        "rules": {
+          "rules": [
+            {
+              "value2": "greeting_or_menu"
+            },
+            {
+              "value2": "select_service"
+            },
+            {
+              "value2": "book_appointment"
+            }
+          ]
+        }
+      },
+      "name": "Route by Intent",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 1,
+      "position": [
+        700,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:3001/send",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"to\": \"{{ $json.phone }}\",\n  \"message\": \"¡Hola {{ $json.pushName }}! 🐶 Te damos la bienvenida a Pets Grooming 💖\\n\\nNuestros servicios:\\n1. Baño y Secado Completo ($15.000)\\n2. Baño + Corte y Estilismo ($22.000)\\n3. Baño Medicado ($18.000)\\n4. Corte de Uñas y Oídos ($8.000)\\n\\n👉 Respondé con el NÚMERO de opción que deseas agendar.\"\n}"
+      },
+      "name": "Send Menu Message",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        950,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:3001/send",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"to\": \"{{ $json.phone }}\",\n  \"message\": \"¡Excelente elección! 🐾\\n\\n¿Cómo se llama tu perrito y qué raza es? (Ej: Luna, Caniche)\"\n}"
+      },
+      "name": "Ask Pet Details",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        950,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:3000/api/appointments",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"phone\": \"{{ $json.phone }}\",\n  \"customer_name\": \"{{ $json.pushName }}\",\n  \"service_id\": 1,\n  \"appointment_date\": \"{{ $json.text.split(' ')[0] }}\",\n  \"start_time\": \"{{ $json.text.split(' ')[1] }}\",\n  \"source\": \"whatsapp\"\n}"
+      },
+      "name": "Save to SQLite API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        950,
+        460
+      ]
+    }
+  ],
+  "connections": {
+    "WhatsApp Webhook": {
+      "main": [
+        [
+          {
+            "node": "Parse Inbound Intent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Inbound Intent": {
+      "main": [
+        [
+          {
+            "node": "Route by Intent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Intent": {
+      "main": [
+        [
+          {
+            "node": "Send Menu Message",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ask Pet Details",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Save to SQLite API",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

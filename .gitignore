@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+*/node_modules/
+
+# Production build
+dist/
+*/dist/
+
+# Environment and secrets
+.env
+.env.local
+*.env
+!.env.example
+
+# Baileys / WhatsApp session credentials
+auth_info_baileys/
+*/auth_info_baileys/
+*.json.bak
+
+# Database files
+*.db
+*.sqlite
+*.sqlite3
+db/pets_salon.db
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# OS Files
+.DS_Store
+Thumbs.db
