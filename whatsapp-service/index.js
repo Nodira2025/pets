@@ -13,7 +13,7 @@ const NodeCache = require('node-cache');
 const express = require('express');
 const path = require('path');
 const fs = require('fs');
-const { getDb, initDb } = require('../db/db');
+const { supabase } = require('../db/supabase');
 
 const app = express();
 app.use(express.json());
@@ -190,17 +190,25 @@ async function connectToWhatsApp() {
 
 // Built-in intelligent conversational flow
 async function handleBotConversation(phone, pushName, text, remoteJid) {
-  const db = await getDb();
   const lower = text.toLowerCase().trim();
 
-  // Get or create conversation state
-  let stateRow = db.queryOne('SELECT * FROM conversation_state WHERE phone = ?', [phone]);
+  // Get or create conversation state from Supabase
+  let { data: stateRow } = await supabase
+    .from('conversation_state')
+    .select('*')
+    .eq('phone', phone)
+    .maybeSingle();
+
   if (!stateRow) {
-    db.runSql('INSERT INTO conversation_state (phone, step, temp_data) VALUES (?, "initial", "{}")', [phone]);
-    stateRow = { phone, step: 'initial', temp_data: '{}' };
+    const { data: newRow } = await supabase
+      .from('conversation_state')
+      .insert({ phone, step: 'initial', temp_data: {} })
+      .select()
+      .single();
+    stateRow = newRow || { phone, step: 'initial', temp_data: {} };
   }
 
-  let tempData = JSON.parse(stateRow.temp_data || '{}');
+  let tempData = typeof stateRow.temp_data === 'string' ? JSON.parse(stateRow.temp_data || '{}') : (stateRow.temp_data || {});
 
   // Handle Menu / Reset
   if (
@@ -212,9 +220,14 @@ async function handleBotConversation(phone, pushName, text, remoteJid) {
     lower.includes('precio') ||
     stateRow.step === 'initial'
   ) {
-    const services = db.queryAll('SELECT * FROM services WHERE is_active = 1');
-    let serviceList = services
-      .map((s) => `*${s.id}.* ${s.name} - *$${s.price.toLocaleString('es-AR')}* (${s.duration_minutes} min)`)
+    const { data: services } = await supabase
+      .from('services')
+      .select('*')
+      .eq('is_active', true)
+      .order('id');
+
+    let serviceList = (services || [])
+      .map((s) => `*${s.id}.* ${s.name} - *$${Number(s.price).toLocaleString('es-AR')}* (${s.duration_minutes} min)`)
       .join('\n');
 
     const reply =
@@ -223,14 +236,22 @@ async function handleBotConversation(phone, pushName, text, remoteJid) {
       `${serviceList}\n\n` +
       `👉 *Respondé con el NÚMERO* del servicio que querés agendar (ej: *1*).`;
 
-    db.runSql('UPDATE conversation_state SET step = "awaiting_service", temp_data = "{}" WHERE phone = ?', [phone]);
+    await supabase
+      .from('conversation_state')
+      .update({ step: 'awaiting_service', temp_data: {} })
+      .eq('phone', phone);
+
     return sendWhatsAppMessage(remoteJid, reply);
   }
 
   // Step 1: Select Service
   if (stateRow.step === 'awaiting_service') {
     const serviceId = parseInt(text.trim(), 10);
-    const service = db.queryOne('SELECT * FROM services WHERE id = ?', [serviceId]);
+    const { data: service } = await supabase
+      .from('services')
+      .select('*')
+      .eq('id', serviceId)
+      .maybeSingle();
 
     if (!service) {
       return sendWhatsAppMessage(
@@ -244,10 +265,10 @@ async function handleBotConversation(phone, pushName, text, remoteJid) {
     tempData.service_price = service.price;
     tempData.service_duration = service.duration_minutes;
 
-    db.runSql('UPDATE conversation_state SET step = "awaiting_pet_info", temp_data = ? WHERE phone = ?', [
-      JSON.stringify(tempData),
-      phone
-    ]);
+    await supabase
+      .from('conversation_state')
+      .update({ step: 'awaiting_pet_info', temp_data: tempData })
+      .eq('phone', phone);
 
     return sendWhatsAppMessage(
       remoteJid,
@@ -258,10 +279,10 @@ async function handleBotConversation(phone, pushName, text, remoteJid) {
   // Step 2: Pet Info
   if (stateRow.step === 'awaiting_pet_info') {
     tempData.pet_info = text;
-    db.runSql('UPDATE conversation_state SET step = "awaiting_date_time", temp_data = ? WHERE phone = ?', [
-      JSON.stringify(tempData),
-      phone
-    ]);
+    await supabase
+      .from('conversation_state')
+      .update({ step: 'awaiting_date_time', temp_data: tempData })
+      .eq('phone', phone);
 
     const today = new Date().toISOString().split('T')[0];
     return sendWhatsAppMessage(
@@ -283,30 +304,62 @@ async function handleBotConversation(phone, pushName, text, remoteJid) {
       );
     }
 
-    // Save Customer & Pet & Appointment
+    // Save Customer & Pet & Appointment in Supabase
     try {
-      let customer = db.queryOne('SELECT id FROM customers WHERE phone = ?', [phone]);
-      if (!customer) {
-        const res = db.runSql('INSERT INTO customers (phone, full_name) VALUES (?, ?)', [phone, pushName]);
-        customer = { id: res.lastInsertRowid };
+      let customerId = null;
+      const { data: existingCust } = await supabase
+        .from('customers')
+        .select('id')
+        .eq('phone', phone)
+        .maybeSingle();
+
+      if (existingCust) {
+        customerId = existingCust.id;
+      } else {
+        const { data: newCust, error: custErr } = await supabase
+          .from('customers')
+          .insert({ phone, full_name: pushName })
+          .select('id')
+          .single();
+        if (custErr) throw custErr;
+        customerId = newCust.id;
       }
 
-      let petRes = db.runSql(
-        'INSERT INTO pets (customer_id, name, notes) VALUES (?, ?, ?)',
-        [customer.id, tempData.pet_info, 'Registrado vía WhatsApp Bot']
-      );
+      const { data: petRes, error: petErr } = await supabase
+        .from('pets')
+        .insert({
+          customer_id: customerId,
+          name: tempData.pet_info,
+          notes: 'Registrado vía WhatsApp Bot'
+        })
+        .select('id')
+        .single();
+      if (petErr) throw petErr;
 
       const [sh, sm] = timeStr.split(':').map(Number);
       const endMins = sh * 60 + sm + (tempData.service_duration || 60);
       const endTime = `${String(Math.floor(endMins / 60)).padStart(2, '0')}:${String(endMins % 60).padStart(2, '0')}`;
 
-      db.runSql(
-        `INSERT INTO appointments (customer_id, pet_id, service_id, appointment_date, start_time, end_time, status, source, notes)
-         VALUES (?, ?, ?, ?, ?, ?, 'confirmed', 'whatsapp', ?)`,
-        [customer.id, petRes.lastInsertRowid, tempData.service_id, dateStr, timeStr, endTime, `Perrito: ${tempData.pet_info}`]
-      );
+      const { error: apptErr } = await supabase
+        .from('appointments')
+        .insert({
+          customer_id: customerId,
+          pet_id: petRes.id,
+          service_id: tempData.service_id,
+          appointment_date: dateStr,
+          start_time: timeStr,
+          end_time: endTime,
+          status: 'confirmed',
+          source: 'whatsapp',
+          notes: `Perrito: ${tempData.pet_info}`
+        });
 
-      db.runSql('UPDATE conversation_state SET step = "initial", temp_data = "{}" WHERE phone = ?', [phone]);
+      if (apptErr) throw apptErr;
+
+      await supabase
+        .from('conversation_state')
+        .update({ step: 'initial', temp_data: {} })
+        .eq('phone', phone);
 
       const confirmMsg =
         `🎉 *¡TURNO CONFIRMADO CON ÉXITO!* 🎉\n\n` +
@@ -315,7 +368,7 @@ async function handleBotConversation(phone, pushName, text, remoteJid) {
         `🛁 *Servicio:* ${tempData.service_name}\n` +
         `📅 *Fecha:* ${dateStr}\n` +
         `⏰ *Horario:* ${timeStr} a ${endTime} hs\n` +
-        `💵 *Total:* $${tempData.service_price.toLocaleString('es-AR')}\n\n` +
+        `💵 *Total:* $${Number(tempData.service_price).toLocaleString('es-AR')}\n\n` +
         `📍 *Dirección:* Av. Principal 1234\n\n` +
         `¡Te esperamos con mucho amor para consentir a tu pichicho! 🐾💖`;
 
@@ -367,7 +420,7 @@ app.get('/qr', async (req, res) => {
         <div class="card">
           <div class="icon">✅💖</div>
           <h1>WhatsApp Conectado</h1>
-          <p>El bot de la peluquería canina está activo, sincronizado y listo para responder y agendar turnos.</p>
+          <p>El bot de la peluquería canina está activo, sincronizado y listo para responder y agendar turnos con Supabase.</p>
         </div>
       </body>
       </html>
@@ -436,10 +489,9 @@ app.post('/send', async (req, res) => {
   res.json({ success });
 });
 
-async function start() {
-  await initDb();
+function start() {
   app.listen(PORT, () => {
-    console.log(`📡 WhatsApp Service Gateway running on http://localhost:${PORT}`);
+    console.log(`📡 WhatsApp Service Gateway running with Supabase on http://localhost:${PORT}`);
     connectToWhatsApp();
   });
 }
