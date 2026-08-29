@@ -190,127 +190,180 @@ async function connectToWhatsApp() {
 
 // Built-in intelligent conversational flow
 async function handleBotConversation(phone, pushName, text, remoteJid) {
-  const lower = text.toLowerCase().trim();
+  try {
+    const lower = text.toLowerCase().trim();
+    console.log(`🤖 Procesando bot para [${phone}] (Mensaje: "${text}")`);
 
-  // Get or create conversation state from Supabase
-  let { data: stateRow } = await supabase
-    .from('conversation_state')
-    .select('*')
-    .eq('phone', phone)
-    .maybeSingle();
-
-  if (!stateRow) {
-    const { data: newRow } = await supabase
+    // Get or create conversation state from Supabase
+    let { data: stateRow, error: stateErr } = await supabase
       .from('conversation_state')
-      .insert({ phone, step: 'initial', temp_data: {} })
-      .select()
-      .single();
-    stateRow = newRow || { phone, step: 'initial', temp_data: {} };
-  }
-
-  let tempData = typeof stateRow.temp_data === 'string' ? JSON.parse(stateRow.temp_data || '{}') : (stateRow.temp_data || {});
-
-  // Handle Menu / Reset
-  if (
-    lower.includes('hola') ||
-    lower.includes('buen') ||
-    lower.includes('menu') ||
-    lower.includes('inicio') ||
-    lower.includes('turno') ||
-    lower.includes('precio') ||
-    stateRow.step === 'initial'
-  ) {
-    const { data: services } = await supabase
-      .from('services')
       .select('*')
-      .eq('is_active', true)
-      .order('id');
-
-    let serviceList = (services || [])
-      .map((s) => `*${s.id}.* ${s.name} - *$${Number(s.price).toLocaleString('es-AR')}* (${s.duration_minutes} min)`)
-      .join('\n');
-
-    const reply =
-      `¡Hola ${pushName}! 🐶🛁 Te damos la bienvenida a *Pets Grooming & Spa* 💖🐾\n\n` +
-      `¿En qué podemos consentir a tu perrito hoy?\n\n` +
-      `${serviceList}\n\n` +
-      `👉 *Respondé con el NÚMERO* del servicio que querés agendar (ej: *1*).`;
-
-    await supabase
-      .from('conversation_state')
-      .update({ step: 'awaiting_service', temp_data: {} })
-      .eq('phone', phone);
-
-    return sendWhatsAppMessage(remoteJid, reply);
-  }
-
-  // Step 1: Select Service
-  if (stateRow.step === 'awaiting_service') {
-    const serviceId = parseInt(text.trim(), 10);
-    const { data: service } = await supabase
-      .from('services')
-      .select('*')
-      .eq('id', serviceId)
+      .eq('phone', phone)
       .maybeSingle();
 
-    if (!service) {
+    if (stateErr) {
+      console.error('Error fetching conversation state:', stateErr);
+    }
+
+    if (!stateRow) {
+      const { data: newRow } = await supabase
+        .from('conversation_state')
+        .insert({ phone, step: 'initial', temp_data: {} })
+        .select()
+        .single();
+      stateRow = newRow || { phone, step: 'initial', temp_data: {} };
+    }
+
+    let tempData = typeof stateRow.temp_data === 'string' ? JSON.parse(stateRow.temp_data || '{}') : (stateRow.temp_data || {});
+    console.log(`📌 Estado actual de [${phone}]: step="${stateRow.step}"`);
+
+    // Force reset keywords
+    const isReset = lower === 'menu' || lower === 'inicio' || lower === 'reiniciar' || lower === 'cancelar' || lower === 'volver';
+
+    // 1. Initial greeting / Menu
+    if (stateRow.step === 'initial' || isReset) {
+      const { data: services } = await supabase
+        .from('services')
+        .select('*')
+        .eq('is_active', true)
+        .order('id');
+
+      let serviceList = (services || [])
+        .map((s) => `*${s.id}.* ${s.name} - *$${Number(s.price).toLocaleString('es-AR')}* (${s.duration_minutes} min)`)
+        .join('\n');
+
+      const reply =
+        `¡Hola ${pushName}! 🐶🛁 Te damos la bienvenida a *Pets Grooming & Spa* 💖🐾\n\n` +
+        `¿En qué podemos consentir a tu perrito hoy?\n\n` +
+        `${serviceList}\n\n` +
+        `👉 *Respondé con el NÚMERO* del servicio que querés agendar (ej: *1*, *2*, *3* o *4*).`;
+
+      await supabase
+        .from('conversation_state')
+        .update({ step: 'awaiting_service', temp_data: {} })
+        .eq('phone', phone);
+
+      return sendWhatsAppMessage(remoteJid, reply);
+    }
+
+    // 2. Step 1: Select Service
+    if (stateRow.step === 'awaiting_service') {
+      // Find number in message
+      let serviceId = null;
+      const numMatch = text.match(/\b([1-9])\b/) || text.match(/\d+/);
+      if (numMatch) {
+        serviceId = parseInt(numMatch[0], 10);
+      }
+
+      // Keyword fallback matching
+      if (!serviceId) {
+        if (lower.includes('corte') || lower.includes('estilismo') || lower.includes('higienico')) serviceId = 2;
+        else if (lower.includes('medicado') || lower.includes('sensible') || lower.includes('dermatol')) serviceId = 3;
+        else if (lower.includes('uña') || lower.includes('oido') || lower.includes('oreja') || lower.includes('limpieza')) serviceId = 4;
+        else if (lower.includes('baño') || lower.includes('secado') || lower.includes('completo')) serviceId = 1;
+      }
+
+      let service = null;
+      if (serviceId) {
+        const { data: sData } = await supabase
+          .from('services')
+          .select('*')
+          .eq('id', serviceId)
+          .maybeSingle();
+        service = sData;
+      }
+
+      if (!service) {
+        return sendWhatsAppMessage(
+          remoteJid,
+          `❌ Por favor elegí una opción válida enviando solo el número de la lista (ej: *1*, *2*, *3* o *4*).\n\n*(Escribí "menu" para ver las opciones nuevamente)*`
+        );
+      }
+
+      tempData.service_id = service.id;
+      tempData.service_name = service.name;
+      tempData.service_price = service.price;
+      tempData.service_duration = service.duration_minutes;
+
+      await supabase
+        .from('conversation_state')
+        .update({ step: 'awaiting_pet_info', temp_data: tempData })
+        .eq('phone', phone);
+
       return sendWhatsAppMessage(
         remoteJid,
-        `❌ Por favor elegí una opción válida enviando solo el número de la lista (ej: 1, 2, 3 o 4).`
+        `¡Genial! Elegiste *${service.name}* ✨\n\n¿Cómo se llama tu perrito, qué raza es y qué tamaño tiene? 🐕\n*(Ej: Toby, Caniche, Mediano)*`
       );
     }
 
-    tempData.service_id = service.id;
-    tempData.service_name = service.name;
-    tempData.service_price = service.price;
-    tempData.service_duration = service.duration_minutes;
+    // 3. Step 2: Pet Info
+    if (stateRow.step === 'awaiting_pet_info') {
+      tempData.pet_info = text;
+      await supabase
+        .from('conversation_state')
+        .update({ step: 'awaiting_date_time', temp_data: tempData })
+        .eq('phone', phone);
 
-    await supabase
-      .from('conversation_state')
-      .update({ step: 'awaiting_pet_info', temp_data: tempData })
-      .eq('phone', phone);
+      const tomorrow = new Date();
+      tomorrow.setDate(tomorrow.getDate() + 1);
+      const sampleDate = tomorrow.toISOString().split('T')[0];
 
-    return sendWhatsAppMessage(
-      remoteJid,
-      `¡Genial! Elegiste *${service.name}* ✨\n\n¿Cómo se llama tu perrito, qué raza es y qué tamaño tiene? 🐕\n*(Ej: Toby, Caniche, Chico)*`
-    );
-  }
-
-  // Step 2: Pet Info
-  if (stateRow.step === 'awaiting_pet_info') {
-    tempData.pet_info = text;
-    await supabase
-      .from('conversation_state')
-      .update({ step: 'awaiting_date_time', temp_data: tempData })
-      .eq('phone', phone);
-
-    const today = new Date().toISOString().split('T')[0];
-    return sendWhatsAppMessage(
-      remoteJid,
-      `¡Anotado! 🐶\n\n¿Para qué fecha y horario te gustaría el turno?\n📅 Indicá *FECHA (AAAA-MM-DD)* y *HORA (HH:MM)*.\n*(Ej: ${today} 15:30)*`
-    );
-  }
-
-  // Step 3: Date and Time confirmation
-  if (stateRow.step === 'awaiting_date_time') {
-    const parts = text.trim().split(/\s+/);
-    let dateStr = parts[0];
-    let timeStr = parts[1];
-
-    if (!dateStr || !timeStr || !timeStr.includes(':')) {
       return sendWhatsAppMessage(
         remoteJid,
-        `⚠️ Por favor ingresá la fecha y la hora separadas por un espacio.\n*(Ejemplo: 2026-08-30 15:00)*`
+        `¡Anotado! 🐶\n\n¿Para qué fecha y horario te gustaría el turno?\n📅 Indicá *FECHA (AAAA-MM-DD)* y *HORA (HH:MM)*.\n*(Ej: ${sampleDate} 15:00)*`
       );
     }
 
-    // Save Customer & Pet & Appointment in Supabase
-    try {
+    // 4. Step 3: Date and Time confirmation
+    if (stateRow.step === 'awaiting_date_time') {
+      // Flexible date/time parsing
+      let dateStr = null;
+      let timeStr = null;
+
+      // Match YYYY-MM-DD or DD/MM/YYYY or DD-MM-YYYY
+      const dateMatch = text.match(/\b\d{4}-\d{2}-\d{2}\b/) || text.match(/\b\d{1,2}[\/\-]\d{1,2}(?:[\/\-]\d{2,4})?\b/);
+      // Match HH:MM
+      const timeMatch = text.match(/\b\d{1,2}:\d{2}\b/);
+
+      if (dateMatch) {
+        let rawDate = dateMatch[0];
+        if (rawDate.includes('/') || (rawDate.includes('-') && rawDate.split('-')[0].length < 4)) {
+          const parts = rawDate.split(/[\/\-]/);
+          const day = parts[0].padStart(2, '0');
+          const month = parts[1].padStart(2, '0');
+          const year = parts[2] ? (parts[2].length === 2 ? `20${parts[2]}` : parts[2]) : new Date().getFullYear();
+          dateStr = `${year}-${month}-${day}`;
+        } else {
+          dateStr = rawDate;
+        }
+      } else if (lower.includes('hoy')) {
+        dateStr = new Date().toISOString().split('T')[0];
+      } else if (lower.includes('mañana')) {
+        const d = new Date();
+        d.setDate(d.getDate() + 1);
+        dateStr = d.toISOString().split('T')[0];
+      }
+
+      if (timeMatch) {
+        const [h, m] = timeMatch[0].split(':');
+        timeStr = `${h.padStart(2, '0')}:${m.padStart(2, '0')}`;
+      }
+
+      if (!dateStr || !timeStr) {
+        return sendWhatsAppMessage(
+          remoteJid,
+          `⚠️ No pudimos identificar la fecha u hora.\nPor favor escribí la fecha y horario así:\n👉 *AAAA-MM-DD HH:MM* (ej: *2026-08-30 15:00*)`
+        );
+      }
+
+      // Save Customer & Pet & Appointment in Supabase
       let customerId = null;
+      const cleanPhone = phone.replace(/[^0-9]/g, '');
+
       const { data: existingCust } = await supabase
         .from('customers')
         .select('id')
-        .eq('phone', phone)
+        .eq('phone', cleanPhone)
         .maybeSingle();
 
       if (existingCust) {
@@ -318,7 +371,7 @@ async function handleBotConversation(phone, pushName, text, remoteJid) {
       } else {
         const { data: newCust, error: custErr } = await supabase
           .from('customers')
-          .insert({ phone, full_name: pushName })
+          .insert({ phone: cleanPhone, full_name: pushName })
           .select('id')
           .single();
         if (custErr) throw custErr;
@@ -373,10 +426,10 @@ async function handleBotConversation(phone, pushName, text, remoteJid) {
         `¡Te esperamos con mucho amor para consentir a tu pichicho! 🐾💖`;
 
       return sendWhatsAppMessage(remoteJid, confirmMsg);
-    } catch (err) {
-      console.error('Error saving bot appointment:', err);
-      return sendWhatsAppMessage(remoteJid, `❌ Hubo un error al reservar el turno. Por favor intentá nuevamente.`);
     }
+  } catch (err) {
+    console.error('❌ Error en handleBotConversation:', err);
+    return sendWhatsAppMessage(remoteJid, `❌ Ocurrió un error inesperado al procesar tu respuesta. Por favor escribí *"menu"* para reiniciar.`);
   }
 }
 
